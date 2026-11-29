@@ -213,9 +213,11 @@ fun MallocGfwApp(
     var subscriptionMessage by remember { mutableStateOf<String?>(null) }
     var settingsMessage by remember { mutableStateOf<String?>(null) }
     var updateState by remember { mutableStateOf(AppUpdateUiState()) }
-    var seenUpdateTag by remember { mutableStateOf(AppUpdateManager.seenUpdateTag(context)) }
-    // Red dots on Me, the settings gear and "Check for updates" while a newer
-    // release exists that the user hasn't opened the update page for.
+    // Red dots on Me, Settings, About and "Check for updates" while a newer
+    // release exists. Opening the update page hides them until the app is
+    // next opened (then the check runs again and they come back if the user
+    // still hasn't updated).
+    var seenUpdateTag by rememberSaveable { mutableStateOf<String?>(null) }
     val updateBadge by remember {
         derivedStateOf {
             val info = updateState.info
@@ -2193,8 +2195,7 @@ fun MallocGfwApp(
         withContext(Dispatchers.IO) { SubscriptionReminders.check(context) }
     }
 
-    // Checked on every launch; a newer release shows red dots (no dialog)
-    // until the user opens the update page for it.
+    // Checked each time the app is opened.
     LaunchedEffect(Unit) {
         runCatching {
             AppUpdateManager.checkLatest()
@@ -2210,7 +2211,6 @@ fun MallocGfwApp(
     LaunchedEffect(screen, updateBadge) {
         val tag = updateState.info?.tagName
         if (screen == AppScreen.Update && updateBadge && tag != null) {
-            AppUpdateManager.markUpdateSeen(context, tag)
             seenUpdateTag = tag
         }
     }
