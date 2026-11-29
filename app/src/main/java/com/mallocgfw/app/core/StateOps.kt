@@ -17,6 +17,7 @@ import com.mallocgfw.app.model.RuleSourceStatus
 import com.mallocgfw.app.model.normalizedAppVpnMtu
 import com.mallocgfw.app.model.ServerGroupType
 import com.mallocgfw.app.model.ServerNode
+import com.mallocgfw.app.model.withMeasurementsOf
 import com.mallocgfw.app.model.SubscriptionItem
 import com.mallocgfw.app.model.StreamingRouteSelection
 import com.mallocgfw.app.model.isSameImportedNode
@@ -120,7 +121,7 @@ object StateOps {
                     stable = old.stable,
                     preProxyNodeId = old.preProxyNodeId.ifBlank { preProxy },
                     fallbackNodeId = old.fallbackNodeId.ifBlank { fallback },
-                )
+                ).withMeasurementsOf(old)
             }
         }
         return others + updated
@@ -190,7 +191,7 @@ object StateOps {
                         stable = existingNode.stable,
                         preProxyNodeId = existingNode.preProxyNodeId,
                         fallbackNodeId = existingNode.fallbackNodeId,
-                    )
+                    ).withMeasurementsOf(existingNode)
                 } else {
                     servers.add(
                         normalizedNode.copy(
@@ -831,7 +832,7 @@ object StateOps {
                     preProxyNodeId = existing.preProxyNodeId,
                     fallbackNodeId = existing.fallbackNodeId,
                     description = editedDescription,
-                )
+                ).withMeasurementsOf(existing)
             }
         } else {
             listOf(node) + state.servers
@@ -840,8 +841,34 @@ object StateOps {
     }
 
     /** Records a latency result; null means the test failed. */
-    fun setNodeLatency(state: PersistedAppState, nodeId: String, latencyMs: Int?): PersistedAppState =
-        state.copy(servers = state.servers.map { if (it.id == nodeId) it.copy(latencyMs = latencyMs ?: 0, stable = latencyMs != null) else it })
+    fun setNodeLatency(state: PersistedAppState, nodeId: String, latencyMs: Int?, nowMs: Long = System.currentTimeMillis()): PersistedAppState =
+        setNodeLatencies(state, mapOf(nodeId to latencyMs), nowMs)
+
+    /** Several latency results at once (null: the test failed). */
+    fun setNodeLatencies(state: PersistedAppState, results: Map<String, Int?>, nowMs: Long = System.currentTimeMillis()): PersistedAppState {
+        if (results.isEmpty()) return state
+        return state.copy(
+            servers = state.servers.map { node ->
+                if (node.id !in results) return@map node
+                val latency = results[node.id]
+                node.copy(latencyMs = latency ?: 0, stable = latency != null, latencyTestedAtMs = nowMs)
+            },
+        )
+    }
+
+    /** Records a download test: bytes per second, or null when it failed. */
+    fun setNodeDownload(state: PersistedAppState, nodeId: String, bytesPerSecond: Long?, nowMs: Long = System.currentTimeMillis()): PersistedAppState =
+        state.copy(
+            servers = state.servers.map {
+                if (it.id == nodeId) it.copy(downloadBps = bytesPerSecond?.coerceAtLeast(1L) ?: com.mallocgfw.app.model.DOWNLOAD_FAILED, downloadTestedAtMs = nowMs) else it
+            },
+        )
+
+    fun setAutoSelect(state: PersistedAppState, settings: com.mallocgfw.app.model.AutoSelectSettings): PersistedAppState =
+        state.copy(settings = state.settings.copy(autoSelect = settings.normalized()))
+
+    fun setSpeedTestOptions(state: PersistedAppState, sizeMb: Int, server: String): PersistedAppState =
+        state.copy(settings = state.settings.copy(speedTestSizeMb = sizeMb, speedTestServer = server))
 
     fun toggleFavorite(state: PersistedAppState, nodeId: String): PersistedAppState =
         state.copy(servers = state.servers.map { if (it.id == nodeId) it.copy(favorite = !it.favorite) else it })

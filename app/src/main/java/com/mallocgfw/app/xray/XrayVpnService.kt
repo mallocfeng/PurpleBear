@@ -28,6 +28,7 @@ import com.mallocgfw.app.model.AppTextLanguage
 import com.mallocgfw.app.model.tr
 import com.mallocgfw.app.model.ConnectionStatus
 import com.mallocgfw.app.model.ManualNodeFactory
+import com.mallocgfw.app.model.AutoSelectEngine
 import com.mallocgfw.app.model.ProxyMode
 import com.mallocgfw.app.model.RuleRoutingSetup
 import com.mallocgfw.app.model.RuleSourceManager
@@ -43,6 +44,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -67,6 +72,14 @@ class XrayVpnService : VpnService() {
     private var statsJob: Job? = null
     private var logMaintenanceJob: Job? = null
     private var heartbeatJob: Job? = null
+    /** Automatic node selection; runs instead of the fallback heartbeat while it is on. */
+    private var autoSelectJob: Job? = null
+    /** When automatic selection last switched in this service (0: never). */
+    @Volatile
+    private var autoLastSwitchAtMs = 0L
+    /** Whether this connection had its first automatic-selection look ([AutoSwitchPolicy.OnConnect]). */
+    @Volatile
+    private var autoCheckedThisConnection = false
     @Volatile
     private var streamingRetryJob: Job? = null
 
@@ -177,6 +190,25 @@ class XrayVpnService : VpnService() {
         VpnQuickSettingsTileHelper.requestRefresh(applicationContext)
         scope.launch {
             TailscaleRuntimeManager.bridgeLost.collect { recoverTailscaleAfterBridgeLoss() }
+        }
+        // Turning automatic selection on or off, or changing its options, while
+        // connected takes effect at once. lockedRegion is written by the runner
+        // itself, so it doesn't count as a change.
+        scope.launch {
+            AppController.state
+                .map { it?.settings?.autoSelect?.copy(lockedRegion = "") }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { settings ->
+                    if (VpnRuntimeStore.snapshot.value.status != ConnectionStatus.Connected) return@collect
+                    if (settings?.enabled == true) {
+                        startAutoSelectMonitor(initialDelayMs = AUTO_SELECT_SETTINGS_DELAY_MS, initial = true)
+                    } else {
+                        autoSelectJob?.cancel()
+                        autoSelectJob = null
+                        startHeartbeatMonitor()
+                    }
+                }
         }
     }
 
@@ -391,6 +423,9 @@ class XrayVpnService : VpnService() {
         logMaintenanceJob = null
         heartbeatJob?.cancel()
         heartbeatJob = null
+        autoSelectJob?.cancel()
+        autoSelectJob = null
+        autoCheckedThisConnection = false
         cleanupCompleted = false
         if (!keepFailover || serverId != lastFallbackTargetServerId) resetFailoverState()
         AppLogManager.trimAllLogs(applicationContext)
@@ -691,6 +726,8 @@ class XrayVpnService : VpnService() {
         logMaintenanceJob = null
         heartbeatJob?.cancel()
         heartbeatJob = null
+        autoSelectJob?.cancel()
+        autoSelectJob = null
         val stopXrayStartedAt = System.currentTimeMillis()
         runCatching { XrayCoreManager.stopNow() }
             .onFailure { Log.w(TAG, "Unable to stop Xray cleanly", it) }
@@ -807,6 +844,7 @@ class XrayVpnService : VpnService() {
     ) {
         publishDisconnectedOnDestroy = false
         destroyMessage = null
+        val serverId = if (keepFailover) serverId else autoPickBeforeConnect(serverId)
         val generation = newRouteGeneration()
         if (!autoRetry) autoReconnectAttempts = 0
         // A failure of this connect is retried when it interrupts a session
@@ -1054,6 +1092,14 @@ class XrayVpnService : VpnService() {
 
     private fun startHeartbeatMonitor() {
         heartbeatJob?.cancel()
+        heartbeatJob = null
+        if (AppController.load(applicationContext).settings.autoSelect.enabled) {
+            startAutoSelectMonitor(
+                initialDelayMs = AUTO_SELECT_FIRST_CHECK_MS,
+                initial = !autoCheckedThisConnection,
+            )
+            return
+        }
         heartbeatJob = scope.launch {
             while (true) {
                 val state = AppController.load(applicationContext)
@@ -1395,6 +1441,130 @@ class XrayVpnService : VpnService() {
         return false
     }
 
+    /**
+     * With automatic selection on, the node to connect to instead of
+     * [requested], from the results already saved (no checks before
+     * connecting); the first check after connecting refines it.
+     */
+    private fun autoPickBeforeConnect(requested: String): String {
+        val state = runCatching { AppController.load(applicationContext) }.getOrNull() ?: return requested
+        val settings = state.settings.autoSelect
+        if (!settings.enabled) return requested
+        val selected = state.servers.firstOrNull { it.id == requested }
+        val freshMs = settings.checkIntervalMinutes * 2 * AutoSelectEngine.MINUTE_MS
+        val pick = runCatching {
+            AutoSelectEngine.pickBeforeConnect(
+                selected = selected,
+                servers = state.servers,
+                settings = AutoSelectRunner.withLockedRegion(settings, selected),
+                usable = { ManualNodeFactory.isRunnable(it) },
+                nowMs = System.currentTimeMillis(),
+                freshMs = freshMs,
+            )
+        }.getOrNull() ?: return requested
+        AppLogManager.append(applicationContext, "AUTO", "自动选择：连接前改用 ${pick.name}（原为 ${selected?.name ?: requested}）")
+        AppController.edit { it.copy(selectedServerId = pick.id) }
+        return pick.id
+    }
+
+    private fun startAutoSelectMonitor(initialDelayMs: Long, initial: Boolean) {
+        autoSelectJob?.cancel()
+        autoSelectJob = scope.launch {
+            var firstLook = initial
+            var wait = initialDelayMs
+            while (true) {
+                // The interval, or sooner when the screen asks for a check.
+                withTimeoutOrNull(wait) { AutoSelectRunner.checkRequests.first() }
+                val settings = AppController.load(applicationContext).settings.autoSelect
+                if (!settings.enabled) return@launch
+                wait = settings.checkIntervalMinutes * AutoSelectEngine.MINUTE_MS
+                val runtime = VpnRuntimeStore.snapshot.value
+                if (runtime.status != ConnectionStatus.Connected) return@launch
+                val activeId = runtime.activeServerId?.takeIf { it.isNotBlank() } ?: continue
+                if (!hasUnderlyingNetwork()) {
+                    AppLogManager.append(applicationContext, "AUTO", "当前没有可用网络，跳过本次自动选择")
+                    continue
+                }
+                val decision = runCatching {
+                    AutoSelectRunner.evaluate(applicationContext, activeId, initial = firstLook, lastSwitchAtMs = autoLastSwitchAtMs)
+                }.getOrElse { error ->
+                    if (error is CancellationException) throw error
+                    AppLogManager.append(applicationContext, "AUTO", "自动选择检测出错", error)
+                    continue
+                }
+                firstLook = false
+                autoCheckedThisConnection = true
+                if (decision is AutoSelectEngine.Decision.Switch &&
+                    switchForAutoSelect(activeId, decision.target, decision.reason)
+                ) {
+                    // The switch restarts the monitor (or hands over to a reconnect).
+                    return@launch
+                }
+            }
+        }
+    }
+
+    /** True when the switch went ahead (see [switchToFallback]); false when it was called off. */
+    private suspend fun switchForAutoSelect(expectedActiveId: String, target: ServerNode, reason: String): Boolean {
+        operationMutex.withLock {
+            val generation = routeGeneration
+            val runtime = VpnRuntimeStore.snapshot.value
+            if (runtime.status != ConnectionStatus.Connected || runtime.activeServerId != expectedActiveId) return false
+            val latestState = AppController.load(applicationContext)
+            if (!latestState.settings.autoSelect.enabled) return false
+            val latestTarget = latestState.servers.firstOrNull { it.id == target.id && ManualNodeFactory.isRunnable(it) } ?: return false
+            AppLogManager.append(applicationContext, "AUTO", "自动选择：$reason，切换到 ${latestTarget.name}")
+            VpnRuntimeStore.updateConnection(
+                context = applicationContext,
+                status = ConnectionStatus.Connecting,
+                activeServerId = expectedActiveId,
+                message = tr("$reason，正在切换到 ${latestTarget.name}…", "$reason. Switching to ${latestTarget.name}…", "$reason. Переключение на ${latestTarget.name}…"),
+                persist = false,
+            )
+            VpnQuickSettingsTileHelper.requestRefresh(applicationContext)
+            runCatching { switchActiveServer(latestTarget.id) }
+                .onSuccess {
+                    if (recheckInstalledNodes()) return@onSuccess
+                    val now = System.currentTimeMillis()
+                    autoLastSwitchAtMs = now
+                    val message = tr("已自动切换到 ${latestTarget.name}（$reason）", "Switched to ${latestTarget.name} automatically ($reason)", "Автоматически переключено на ${latestTarget.name} ($reason)")
+                    AppLogManager.append(applicationContext, TAG, message)
+                    AppController.edit {
+                        it.copy(selectedServerId = latestTarget.id, settings = it.settings.copy(lastConnectedServerId = latestTarget.id))
+                    }
+                    VpnRuntimeStore.updateConnection(
+                        applicationContext,
+                        status = ConnectionStatus.Connected,
+                        activeServerId = latestTarget.id,
+                        message = message,
+                    )
+                    VpnQuickSettingsTileHelper.requestRefresh(applicationContext)
+                    XrayCoreManager.updateActiveServer(latestTarget.name, message)
+                    AutoSelectRunner.recordSwitch(message, now)
+                    // The home screen's speed card measured the previous node.
+                    startSpeedMeasurement()
+                    if (latestState.settings.autoSelect.notifyOnSwitch) AutoSelectRunner.notifySwitch(applicationContext, message)
+                    startAutoSelectMonitor(initialDelayMs = latestState.settings.autoSelect.checkIntervalMinutes * AutoSelectEngine.MINUTE_MS, initial = false)
+                    retryUnappliedStreamingRules(latestTarget.id, generation)
+                }
+                .onFailure { error ->
+                    if (error is CancellationException) return@onFailure
+                    if (!recoverFromFailedSwitch(expectedActiveId, error, generation)) return@onFailure
+                    val failureMessage = error.message ?: tr("自动切换节点失败。", "Couldn't switch nodes automatically.", "Не удалось автоматически переключить узел.")
+                    AppLogManager.append(applicationContext, TAG, failureMessage, error)
+                    VpnRuntimeStore.updateConnection(
+                        applicationContext,
+                        status = ConnectionStatus.Connected,
+                        activeServerId = expectedActiveId,
+                        message = failureMessage,
+                    )
+                    VpnQuickSettingsTileHelper.requestRefresh(applicationContext)
+                    startAutoSelectMonitor(initialDelayMs = latestState.settings.autoSelect.checkIntervalMinutes * AutoSelectEngine.MINUTE_MS, initial = false)
+                }
+        }
+        return true
+    }
+
     private fun resetFailoverState() {
         lastFallbackTargetServerId = null
         lastUnsupportedFallbackNoticeKey = null
@@ -1694,6 +1864,9 @@ class XrayVpnService : VpnService() {
         private const val DOWNLOAD_TEST_URL = "https://speed.cloudflare.com/__down?bytes=262144"
         private const val UPLOAD_TEST_URL = "https://speed.cloudflare.com/__up"
         private val HEARTBEAT_INTERVAL_OPTIONS_MINUTES = setOf(2, 5, 10)
+        /** The first automatic-selection check after connecting: once the tunnel has settled. */
+        private const val AUTO_SELECT_FIRST_CHECK_MS = 8_000L
+        private const val AUTO_SELECT_SETTINGS_DELAY_MS = 2_000L
         private const val TAILSCALE_RECOVERY_DELAY_MS = 1_500L
         /** A node with saved state usually logs in within 1–3 s. */
         private const val TAILSCALE_CONNECT_WAIT_MS = 6_000L

@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.PhoneAndroid
@@ -91,6 +92,11 @@ internal fun GroupSectionCard(
     refreshing: Boolean,
     onRefreshGroup: () -> Unit,
     onCreateLocalNode: () -> Unit,
+    downloadTestingIds: Set<String> = emptySet(),
+    /** "3/10" while this group's download test runs, else null. */
+    downloadProgress: String? = null,
+    onTestGroupDownload: () -> Unit = {},
+    onStopGroupDownload: () -> Unit = {},
 ) {
     val containsSelectedServer = section.servers.any { it.id == selectedServerId }
     val groupTesting = section.servers.any { latencyTestingIds.contains(it.id) }
@@ -171,7 +177,11 @@ internal fun GroupSectionCard(
                             append(" · ")
                             append(if (refreshing) uiText("更新中…", "Updating…", "Обновление…") else uiText(section.group.updatedAt))
                         }
-                        fastestLatency?.let { append(" · ${uiText("最快", "Fastest")} $it ms") }
+                        if (downloadProgress != null) {
+                            append(" · ${uiText("下载测速 $downloadProgress", "Download test $downloadProgress", "Проверка загрузки $downloadProgress")}")
+                        } else {
+                            fastestLatency?.let { append(" · ${uiText("最快", "Fastest")} $it ms") }
+                        }
                         if (section.hiddenUnsupportedNodeCount > 0) {
                             append(" · ${uiText("隐藏 ${section.hiddenUnsupportedNodeCount} 个", "${section.hiddenUnsupportedNodeCount} hidden", "скрыто: ${section.hiddenUnsupportedNodeCount}")}")
                         }
@@ -202,6 +212,21 @@ internal fun GroupSectionCard(
             Box {
                 CompactIconAction(icon = Icons.Rounded.MoreHoriz, tint = TextSecondary, onClick = { menuOpen = true })
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    if (section.servers.isNotEmpty()) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (downloadProgress != null) uiText("停止下载测速", "Stop download test", "Остановить проверку") else uiText("测下载速度", "Test download speed", "Проверить загрузку"),
+                                    color = TextPrimary,
+                                )
+                            },
+                            leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null, tint = Primary) },
+                            onClick = {
+                                menuOpen = false
+                                if (downloadProgress != null) onStopGroupDownload() else onTestGroupDownload()
+                            },
+                        )
+                    }
                     if (isLocal) {
                         DropdownMenuItem(
                             text = { Text(uiText("新建节点"), color = TextPrimary) },
@@ -311,6 +336,7 @@ internal fun GroupSectionCard(
                             onToggleFavorite = { onToggleFavorite(server.id) },
                             onTestLatency = { onTestLatency(server.id) },
                             onDelete = null,
+                            downloadTesting = downloadTestingIds.contains(server.id),
                         )
                     }
                 }

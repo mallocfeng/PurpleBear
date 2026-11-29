@@ -35,6 +35,7 @@ enum class AppScreen {
     PreProxyNodePicker,
     LogViewer,
     LocalNodeBuilder,
+    AutoSelect,
 }
 
 enum class MainTab {
@@ -168,7 +169,19 @@ data class ServerNode(
     val hiddenUnsupported: Boolean = false,
     val preProxyNodeId: String = "",
     val fallbackNodeId: String = "",
+    /** When [latencyMs] was measured (epoch ms); 0 when unknown. */
+    val latencyTestedAtMs: Long = 0L,
+    /** Last download test in bytes per second: 0 never tested, [DOWNLOAD_FAILED] failed. */
+    val downloadBps: Long = 0L,
+    val downloadTestedAtMs: Long = 0L,
 )
+
+/** Keeps [old]'s latency time and download result (the same node, re-imported or edited). */
+fun ServerNode.withMeasurementsOf(old: ServerNode): ServerNode =
+    copy(latencyTestedAtMs = old.latencyTestedAtMs, downloadBps = old.downloadBps, downloadTestedAtMs = old.downloadTestedAtMs)
+
+/** [ServerNode.downloadBps] of a node whose download test failed. */
+const val DOWNLOAD_FAILED = -1L
 
 private val usageAmountSuffixRegex = Regex(
     pattern = """[-\s]?\d+(?:\.\d+)?\s?(?:[KMGT](?:B)?)(?:[\p{So}\p{Sk}\uFE0F\u200D]*)$""",
@@ -232,7 +245,7 @@ fun List<ServerNode>.mergedSubscriptionGroupNodes(targetGroupId: String): List<S
             hiddenUnsupported = existing.hiddenUnsupported || node.hiddenUnsupported,
             preProxyNodeId = existing.preProxyNodeId,
             fallbackNodeId = existing.fallbackNodeId,
-        )
+        ).let { if (node.latencyTestedAtMs == 0L && node.downloadTestedAtMs == 0L) it.withMeasurementsOf(existing) else it }
         merged[duplicateIndex] = normalized
         rawUriIndex.remove(existing.rawUri)
         mergeKeyIndex[existing.subscriptionMergeKey()] = duplicateIndex
@@ -466,4 +479,31 @@ data class AppSettings(
      * ignore it.
      */
     val fallbackDirect: Boolean = false,
+    /** Download test: how much to download at most per node (MB). */
+    val speedTestSizeMb: Int = DEFAULT_SPEED_TEST_SIZE_MB,
+    /** Download test server: a [SpeedTestServers] key, or a custom http(s) URL. */
+    val speedTestServer: String = SpeedTestServers.CLOUDFLARE,
+    val autoSelect: AutoSelectSettings = AutoSelectSettings(),
 )
+
+const val DEFAULT_SPEED_TEST_SIZE_MB = 10
+val SpeedTestSizeOptionsMb = listOf(5, 10, 25, 50, 100)
+
+object SpeedTestServers {
+    const val CLOUDFLARE = "cloudflare"
+    const val CACHEFLY = "cachefly"
+
+    fun isPreset(value: String) = value == CLOUDFLARE || value == CACHEFLY
+
+    /** The URL to download from; null for a custom value that isn't an http(s) URL. */
+    fun url(value: String, maxBytes: Long): String? = when (value) {
+        CLOUDFLARE -> "https://speed.cloudflare.com/__down?bytes=$maxBytes"
+        CACHEFLY -> "https://cachefly.cachefly.net/100mb.test"
+        else -> value.trim().takeIf { isValidCustomUrl(it) }
+    }
+
+    fun isValidCustomUrl(value: String): Boolean {
+        val uri = runCatching { java.net.URI(value.trim()) }.getOrNull() ?: return false
+        return (uri.scheme == "http" || uri.scheme == "https") && !uri.host.isNullOrBlank()
+    }
+}

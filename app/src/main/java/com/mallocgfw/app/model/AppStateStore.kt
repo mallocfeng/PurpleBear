@@ -342,6 +342,9 @@ object AppStateStore {
                         put("hiddenUnsupported", server.hiddenUnsupported)
                         put("preProxyNodeId", server.preProxyNodeId)
                         put("fallbackNodeId", server.fallbackNodeId)
+                        put("latencyTestedAtMs", server.latencyTestedAtMs)
+                        put("downloadBps", server.downloadBps)
+                        put("downloadTestedAtMs", server.downloadTestedAtMs)
                     })
                 }
             })
@@ -438,6 +441,9 @@ object AppStateStore {
                 put("tailscaleAlwaysUseDerp", state.settings.tailscaleAlwaysUseDerp)
                 put("proxyQuicEnabled", state.settings.proxyQuicEnabled)
                 put("fallbackDirect", state.settings.fallbackDirect)
+                put("speedTestSizeMb", state.settings.speedTestSizeMb)
+                put("speedTestServer", state.settings.speedTestServer)
+                put("autoSelect", state.settings.autoSelect.toJson())
                 put("streamingSelections", JSONArray().apply {
                     state.settings.streamingSelections.forEach { selection ->
                         put(JSONObject().apply {
@@ -488,6 +494,11 @@ object AppStateStore {
             tailscaleAlwaysUseDerp = optBoolean("tailscaleAlwaysUseDerp", defaults.tailscaleAlwaysUseDerp),
             proxyQuicEnabled = optBoolean("proxyQuicEnabled", defaults.proxyQuicEnabled),
             fallbackDirect = optBoolean("fallbackDirect", defaults.fallbackDirect),
+            speedTestSizeMb = optInt("speedTestSizeMb", defaults.speedTestSizeMb)
+                .takeIf { it in SpeedTestSizeOptionsMb } ?: defaults.speedTestSizeMb,
+            speedTestServer = optString("speedTestServer", defaults.speedTestServer)
+                .takeIf { SpeedTestServers.isPreset(it) || SpeedTestServers.isValidCustomUrl(it) } ?: defaults.speedTestServer,
+            autoSelect = AutoSelectSettings.fromJson(optJSONObject("autoSelect")),
         )
     }
 
@@ -532,6 +543,9 @@ object AppStateStore {
                 hiddenUnsupported = item.optBoolean("hiddenUnsupported", false),
                 preProxyNodeId = item.optString("preProxyNodeId", ""),
                 fallbackNodeId = item.optString("fallbackNodeId", ""),
+                latencyTestedAtMs = item.optLong("latencyTestedAtMs", 0L),
+                downloadBps = item.optLong("downloadBps", 0L),
+                downloadTestedAtMs = item.optLong("downloadTestedAtMs", 0L),
             )
         }
     }

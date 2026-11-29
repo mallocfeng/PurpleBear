@@ -36,6 +36,7 @@ internal fun groupedServers(
                 "asia" -> listOf("亚洲", "日本", "香港", "新加坡").contains(server.region)
                 "latency" -> server.latencyMs in 1..300
                 "favorites" -> server.favorite
+                "fast" -> server.downloadBps > 0
                 else -> true
             }
             val matchesSearch = if (!searchEnabled) {
@@ -55,6 +56,8 @@ internal fun groupedServers(
             }
             matchesFilter && matchesSearch
         }.sortedWith(
+            // "Fast": fastest download first, nothing else.
+            if (filter == "fast") compareByDescending<ServerNode> { it.downloadBps }.thenBy { it.name.lowercase() } else
             compareByDescending<ServerNode> { it.hasPreProxyConfigured() }
                 .thenByDescending { it.favorite }
                 .thenBy { it.name.lowercase() },

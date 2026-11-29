@@ -475,8 +475,10 @@ internal fun SettingsScreen(
     onOpenSystemVpnSettings: () -> Unit = {},
     onExportBackup: () -> Unit = {},
     onImportBackup: () -> Unit = {},
+    onSpeedTestOptionsChange: (Int, String) -> Unit = { _, _ -> },
 ) {
     var showAlwaysOnDialog by remember { mutableStateOf(false) }
+    var showSpeedTestDialog by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
     var showDnsDialog by remember { mutableStateOf(false) }
     var showLogLevelDialog by remember { mutableStateOf(false) }
@@ -554,6 +556,17 @@ internal fun SettingsScreen(
                     subtitle = settings.heartbeatSummary(),
                     actionText = "设置",
                     onAction = { showHeartbeatDialog = true },
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                SettingActionRow(
+                    title = uiText("下载测速", "Download test", "Проверка загрузки"),
+                    subtitle = uiText(
+                        "每个节点最多下载 ${settings.speedTestSizeMb} MB · ${speedTestServerLabel(settings.speedTestServer)}",
+                        "Up to ${settings.speedTestSizeMb} MB per node · ${speedTestServerLabel(settings.speedTestServer)}",
+                        "До ${settings.speedTestSizeMb} МБ на узел · ${speedTestServerLabel(settings.speedTestServer)}",
+                    ),
+                    actionText = uiText("设置", "Set up", "Настроить"),
+                    onAction = { showSpeedTestDialog = true },
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 SettingActionRow(
@@ -757,6 +770,18 @@ internal fun SettingsScreen(
             onConfirm = { level ->
                 onLogLevelChange(level)
                 showLogLevelDialog = false
+            },
+        )
+    }
+
+    if (showSpeedTestDialog) {
+        SpeedTestOptionsDialog(
+            sizeMb = settings.speedTestSizeMb,
+            server = settings.speedTestServer,
+            onDismiss = { showSpeedTestDialog = false },
+            onSave = { size, server ->
+                showSpeedTestDialog = false
+                onSpeedTestOptionsChange(size, server)
             },
         )
     }
@@ -1557,4 +1582,10 @@ internal fun LogViewerScreen(
             }
         }
     }
+}
+
+internal fun speedTestServerLabel(value: String): String = when (value) {
+    com.mallocgfw.app.model.SpeedTestServers.CLOUDFLARE -> "Cloudflare"
+    com.mallocgfw.app.model.SpeedTestServers.CACHEFLY -> "CacheFly"
+    else -> runCatching { java.net.URI(value).host }.getOrNull() ?: value
 }

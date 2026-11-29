@@ -118,6 +118,8 @@ import com.mallocgfw.app.xray.GeoDataManager
 import com.mallocgfw.app.xray.GeoDataSnapshot
 import com.mallocgfw.app.xray.GeoDataStatus
 import com.mallocgfw.app.xray.NodeLatencyTester
+import com.mallocgfw.app.xray.NodeSpeedTester
+import com.mallocgfw.app.xray.AutoSelectRunner
 import com.mallocgfw.app.xray.TailscaleRuntimeManager
 import com.mallocgfw.app.xray.normalizePrivateTailscaleSubnet
 import com.mallocgfw.app.xray.VpnRuntimeStore
@@ -168,6 +170,7 @@ fun MallocGfwApp(
     var preProxyPickerOwnerNodeId by rememberSaveable { mutableStateOf<String?>(null) }
     var nodeLinkPickerMode by rememberSaveable { mutableStateOf(NodeLinkPickerMode.PreProxy) }
     var serverFilter by rememberSaveable { mutableStateOf("all") }
+    var showSpeedTestOptions by remember { mutableStateOf(false) }
     var serverSearch by rememberSaveable { mutableStateOf("") }
     var importInput by rememberSaveable { mutableStateOf("") }
     val servers: List<ServerNode> by AppStateView { it.servers }
@@ -271,6 +274,10 @@ fun MallocGfwApp(
     val serversListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val rulesListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val latencyTestInFlight = remember { mutableStateMapOf<String, Boolean>() }
+    val downloadTestInFlight = remember { mutableStateMapOf<String, Boolean>() }
+    var downloadGroupJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var downloadGroupId by remember { mutableStateOf<String?>(null) }
+    var downloadGroupProgress by remember { mutableStateOf<String?>(null) }
     val ruleUpdateInFlight = remember { mutableStateMapOf<String, Boolean>() }
     val subscriptionRefreshInFlight = remember { mutableStateMapOf<String, Boolean>() }
     var preloadedDefaultServerSections by remember { mutableStateOf<List<ServerSection>>(emptyList()) }
@@ -324,7 +331,7 @@ fun MallocGfwApp(
     fun syncMainTabWithScreen(target: AppScreen) {
         mainTab = when (target) {
             AppScreen.Home, AppScreen.QrScanner -> MainTab.Home
-            AppScreen.Servers, AppScreen.NodeDetail, AppScreen.LocalNodeBuilder, AppScreen.PreProxyNodePicker -> MainTab.Servers
+            AppScreen.Servers, AppScreen.NodeDetail, AppScreen.LocalNodeBuilder, AppScreen.PreProxyNodePicker, AppScreen.AutoSelect -> MainTab.Servers
             AppScreen.Rules, AppScreen.RuleSourceDetail, AppScreen.AddRuleSource,
             AppScreen.CustomRules, AppScreen.DefaultRules,
             AppScreen.PerApp, AppScreen.PerAppNodePicker, AppScreen.MediaRouting, AppScreen.MediaRoutingNodePicker -> MainTab.Rules
@@ -355,7 +362,7 @@ fun MallocGfwApp(
         if (screen == target) return
         previousMainTab = when (screen) {
             AppScreen.Home, AppScreen.QrScanner -> MainTab.Home
-            AppScreen.Servers, AppScreen.NodeDetail, AppScreen.LocalNodeBuilder -> MainTab.Servers
+            AppScreen.Servers, AppScreen.NodeDetail, AppScreen.LocalNodeBuilder, AppScreen.AutoSelect -> MainTab.Servers
             AppScreen.PreProxyNodePicker -> MainTab.Servers
             AppScreen.Rules, AppScreen.RuleSourceDetail, AppScreen.AddRuleSource,
             AppScreen.CustomRules, AppScreen.DefaultRules,
@@ -1818,6 +1825,134 @@ fun MallocGfwApp(
         )
     }
 
+    fun testNodeDownload(nodeId: String) {
+        val server = servers.firstOrNull { it.id == nodeId } ?: return
+        if (downloadTestInFlight[nodeId] == true) return
+        if (!NodeSpeedTester.supports(context, server)) {
+            runtimeMessage = NodeSpeedTester.unsupportedMessage()
+            Toast.makeText(context, NodeSpeedTester.unsupportedMessage(), Toast.LENGTH_SHORT).show()
+            return
+        }
+        downloadTestInFlight[nodeId] = true
+        runtimeMessage = tr("正在测 ${server.name} 的下载速度…", "Testing the download speed of ${server.name}…", "Проверка загрузки ${server.name}…")
+        scope.launch {
+            val result = runCatching { NodeSpeedTester.measure(context, server, appSettings) }
+            if (result.exceptionOrNull() is kotlinx.coroutines.CancellationException) {
+                downloadTestInFlight.remove(nodeId)
+                return@launch
+            }
+            AppController.edit { StateOps.setNodeDownload(it, nodeId, result.getOrNull()) }
+            result.onSuccess { speed ->
+                AppLogManager.append(context, "SPEED", "下载测速：${server.name} -> ${formatRate(speed)}")
+                runtimeMessage = tr("${server.name} 下载速度 ${formatRate(speed)}", "${server.name}: ${formatRate(speed)}", "${server.name}: ${formatRate(speed)}")
+            }.onFailure { error ->
+                AppLogManager.append(context, "SPEED", "下载测速失败：${server.name}", error)
+                runtimeMessage = error.message ?: tr("下载测速失败。", "Download test failed.", "Проверка загрузки не удалась.")
+            }
+            downloadTestInFlight.remove(nodeId)
+            warmServerSections()
+        }
+    }
+
+    fun testGroupDownload(groupId: String, nodeIds: List<String>) {
+        if (downloadGroupJob?.isActive == true) {
+            Toast.makeText(context, tr("已经有分组在测速，请等它完成或先停止。", "Another group is being tested; wait or stop it first.", "Уже идёт проверка другой группы; дождитесь или остановите её."), Toast.LENGTH_SHORT).show()
+            return
+        }
+        val targets = nodeIds.mapNotNull { id -> servers.firstOrNull { it.id == id } }
+        val supported = targets.filter { NodeSpeedTester.supports(context, it) }
+        if (supported.isEmpty()) {
+            Toast.makeText(context, NodeSpeedTester.unsupportedMessage(), Toast.LENGTH_SHORT).show()
+            return
+        }
+        downloadGroupId = groupId
+        downloadGroupJob = scope.launch {
+            var fastest: Pair<ServerNode, Long>? = null
+            var tested = 0
+            try {
+                supported.forEachIndexed { index, node ->
+                    downloadGroupProgress = "${index + 1}/${supported.size}"
+                    downloadTestInFlight[node.id] = true
+                    val result = runCatching { NodeSpeedTester.measure(context, node, appSettings) }
+                    result.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
+                    AppController.edit { StateOps.setNodeDownload(it, node.id, result.getOrNull()) }
+                    result.getOrNull()?.let { speed -> if (speed > (fastest?.second ?: 0L)) fastest = node to speed }
+                    tested++
+                    downloadTestInFlight.remove(node.id)
+                    warmServerSections()
+                }
+                val skipped = targets.size - supported.size
+                val best = fastest
+                val message = buildString {
+                    append(tr("下载测速完成：$tested 个", "Download test done: $tested nodes", "Проверка завершена: $tested"))
+                    if (best != null) append(tr("，最快 ${best.first.name}（${formatRate(best.second)}）", "; fastest ${best.first.name} (${formatRate(best.second)})", "; быстрее всех ${best.first.name} (${formatRate(best.second)})"))
+                    if (skipped > 0) append(tr("，跳过 $skipped 个不支持的节点", "; $skipped unsupported skipped", "; пропущено неподдерживаемых: $skipped"))
+                }
+                runtimeMessage = message
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            } finally {
+                supported.forEach { downloadTestInFlight.remove(it.id) }
+                downloadGroupId = null
+                downloadGroupProgress = null
+                downloadGroupJob = null
+                warmServerSections()
+            }
+        }
+    }
+
+    fun stopGroupDownload() {
+        downloadGroupJob?.cancel()
+    }
+
+    fun updateAutoSelect(next: com.mallocgfw.app.model.AutoSelectSettings) {
+        AppController.edit { StateOps.setAutoSelect(it, next) }
+    }
+
+    fun toggleAutoSelect() {
+        val current = appSettings.autoSelect
+        if (current.enabled) {
+            updateAutoSelect(current.copy(enabled = false))
+            Toast.makeText(context, tr("已关闭自动选择节点", "Auto-select is off", "Автовыбор выключен"), Toast.LENGTH_SHORT).show()
+            return
+        }
+        val inUse = servers.firstOrNull { it.id == (vpnSnapshot.activeServerId ?: selectedServerId) }
+        // "Stay in the current country" locks onto the node in use now.
+        val reset = if (current.regionMode == com.mallocgfw.app.model.AutoRegionMode.KeepCurrent) current.copy(lockedRegion = "") else current
+        updateAutoSelect(AutoSelectRunner.withLockedRegion(reset.copy(enabled = true), inUse))
+        val connected = connectionStatus == ConnectionStatus.Connected
+        Toast.makeText(
+            context,
+            if (connected) tr("已开启自动选择节点，正在检测…", "Auto-select is on; checking…", "Автовыбор включён; проверка…")
+            else tr("已开启自动选择节点，连接 VPN 后开始工作", "Auto-select is on; it works once the VPN is connected", "Автовыбор включён; заработает после подключения VPN"),
+            Toast.LENGTH_SHORT,
+        ).show()
+    }
+
+    fun autoSelectCheckNow() {
+        if (connectionStatus == ConnectionStatus.Connected && VpnServiceController.isRunning()) {
+            AutoSelectRunner.requestCheck()
+            return
+        }
+        // Not connected: check and pick, so the next connection starts on it.
+        scope.launch {
+            val decision = runCatching {
+                AutoSelectRunner.evaluate(context, selectedServerId, initial = true, lastSwitchAtMs = 0L)
+            }.getOrNull()
+            if (decision is com.mallocgfw.app.model.AutoSelectEngine.Decision.Switch) {
+                selectedServerId = decision.target.id
+                warmServerSections()
+            }
+        }
+    }
+
+    /** Choosing a node by hand means the user wants that node: automatic selection stops. */
+    fun stopAutoSelectForManualChoice(nodeId: String?) {
+        if (!appSettings.autoSelect.enabled || nodeId == null) return
+        if (nodeId == (vpnSnapshot.activeServerId ?: selectedServerId)) return
+        updateAutoSelect(appSettings.autoSelect.copy(enabled = false))
+        Toast.makeText(context, tr("你手动选了节点，已关闭自动选择", "You picked a node, so auto-select is off", "Узел выбран вручную — автовыбор выключен"), Toast.LENGTH_SHORT).show()
+    }
+
     fun testServerLatency(nodeId: String) {
         val index = servers.indexOfFirst { it.id == nodeId }
         if (index < 0) return
@@ -2522,7 +2657,10 @@ fun MallocGfwApp(
                         search = serverSearch,
                         onFilterChange = { serverFilter = it },
                         onSearchChange = { serverSearch = it },
-                        onSelectServer = ::selectServerForUi,
+                        onSelectServer = { id ->
+                            stopAutoSelectForManualChoice(id)
+                            selectServerForUi(id)
+                        },
                         onOpenServerDetail = ::openNodeDetailForServer,
                         onToggleGroup = { groupId ->
                             expandedGroups[groupId] = !isServerGroupExpanded(groupId)
@@ -2538,7 +2676,42 @@ fun MallocGfwApp(
                         refreshingGroupIds = subscriptionRefreshInFlight.keys,
                         onRefreshSubscriptionGroup = ::refreshSubscription,
                         onCreateLocalNode = ::openLocalNodeBuilder,
+                        autoSelect = appSettings.autoSelect,
+                        onOpenAutoSelect = { navigateSecondary(AppScreen.AutoSelect) },
+                        downloadTestingIds = downloadTestInFlight.keys,
+                        downloadGroupId = downloadGroupId,
+                        downloadProgress = downloadGroupProgress,
+                        speedTestSizeMb = appSettings.speedTestSizeMb,
+                        onTestGroupDownload = ::testGroupDownload,
+                        onStopGroupDownload = ::stopGroupDownload,
                     )
+
+                    AppScreen.AutoSelect -> {
+                        if (showSpeedTestOptions) {
+                            SpeedTestOptionsDialog(
+                                sizeMb = appSettings.speedTestSizeMb,
+                                server = appSettings.speedTestServer,
+                                onDismiss = { showSpeedTestOptions = false },
+                                onSave = { size, server ->
+                                    showSpeedTestOptions = false
+                                    AppController.edit { StateOps.setSpeedTestOptions(it, size, server) }
+                                },
+                            )
+                        }
+                        AutoSelectScreen(
+                        padding = padding,
+                        appSettings = appSettings,
+                        servers = servers,
+                        groups = AppController.observed().serverGroups,
+                        currentNode = servers.firstOrNull { it.id == (vpnSnapshot.activeServerId ?: selectedServerId) },
+                        connectionStatus = connectionStatus,
+                        onBack = ::onBack,
+                        onChange = ::updateAutoSelect,
+                        onToggle = ::toggleAutoSelect,
+                        onCheckNow = ::autoSelectCheckNow,
+                        onOpenSpeedTestOptions = { showSpeedTestOptions = true },
+                    )
+                    }
 
                     AppScreen.Rules -> RulesScreen(
                         padding = padding,
@@ -2605,7 +2778,12 @@ fun MallocGfwApp(
                         activeServerId = vpnSnapshot.activeServerId,
                         runtimeMessage = runtimeMessage,
                         onBack = ::onBack,
-                        onConnect = { connectOrSwitchServer(selectedServer, navigateHomeAfterStart = true) },
+                        onConnect = {
+                            stopAutoSelectForManualChoice(selectedServer?.id)
+                            connectOrSwitchServer(selectedServer, navigateHomeAfterStart = true)
+                        },
+                        onTestDownload = { selectedServer?.id?.let(::testNodeDownload) },
+                        downloadTesting = selectedServer?.id?.let { downloadTestInFlight[it] == true } == true,
                         onTestLatency = { selectedServer?.id?.let(::testServerLatency) },
                         latencyTesting = selectedServer?.id?.let { latencyTestInFlight[it] == true } == true,
                         onOpenPreProxyPicker = { selectedServer?.id?.let(::openPreProxyPicker) },
@@ -2797,6 +2975,7 @@ fun MallocGfwApp(
                                 appText("已关闭断线自动重连。", "Auto reconnect disabled.", resolvedLanguage)
                             }
                         },
+                        onSpeedTestOptionsChange = { size, server -> AppController.edit { StateOps.setSpeedTestOptions(it, size, server) } },
                         onHeartbeatIntervalChange = { minutes ->
                             AppController.edit { StateOps.setHeartbeat(it, minutes) }
                             settingsMessage = appText("心跳检测间隔已设置为 $minutes 分钟。", "Fallback check interval set to $minutes minutes.", "Интервал проверки резервного узла: $minutes мин.", resolvedLanguage)

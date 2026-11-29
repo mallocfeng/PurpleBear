@@ -7,4 +7,7 @@ package com.mallocgfw.app.xray;
 interface ILatencyProbe {
     /** A libXray invoke request (JSON) and its response (JSON). */
     String invoke(String requestJson);
+
+    /** One download through one node: a DownloadSpeedRequest (JSON) and its result (JSON). */
+    String downloadSpeed(String requestJson);
 }

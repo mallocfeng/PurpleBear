@@ -87,6 +87,62 @@ object LatencyProbeClient {
         return parse(raw, items.size)
     }
 
+    /** [bytes] read in [elapsedMs] after the headers came back [ttfbMs] after the request; [error] when it failed. */
+    class DownloadResult(val bytes: Long, val elapsedMs: Long, val ttfbMs: Long, val error: String?) {
+        val bytesPerSecond: Long get() = if (elapsedMs > 0) bytes * 1000L / elapsedMs else 0L
+    }
+
+    /** One download through one node (libxray-0002-download-speed.patch); one at a time per process. */
+    suspend fun downloadSpeed(
+        context: Context,
+        xrayJson: String,
+        url: String,
+        maxBytes: Long,
+        durationMs: Long,
+        timeoutSeconds: Int,
+    ): DownloadResult {
+        val request = JSONObject()
+            .put("xrayJson", xrayJson)
+            .put("outboundTag", "proxy")
+            .put("url", url)
+            .put("maxBytes", maxBytes)
+            .put("durationMs", durationMs)
+            .put("timeout", timeoutSeconds)
+            .toString()
+        val raw = try {
+            val service = service(context.applicationContext)
+            withContext(Dispatchers.IO) {
+                withTimeout(timeoutSeconds * 1000L + durationMs + 15_000L) {
+                    kotlinx.coroutines.runInterruptible { service.downloadSpeed(request) }
+                }
+            }
+        } catch (error: kotlinx.coroutines.TimeoutCancellationException) {
+            drop()
+            throw ProbeUnavailable("probe process did not answer", error)
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            drop()
+            throw ProbeUnavailable(error.message ?: "probe process failed", error)
+        } finally {
+            scheduleIdleUnbind(context.applicationContext)
+        }
+        return parseDownload(raw)
+    }
+
+    /** internal for tests. */
+    internal fun parseDownload(raw: String): DownloadResult {
+        val json = runCatching { JSONObject(raw) }.getOrNull() ?: throw ProbeUnavailable("unreadable download response")
+        val error = json.optString("error").ifBlank { null }
+        val success = json.optBoolean("success", false)
+        return DownloadResult(
+            bytes = json.optLong("bytes", 0L).coerceAtLeast(0L),
+            elapsedMs = json.optLong("elapsedMs", 0L).coerceAtLeast(0L),
+            ttfbMs = json.optLong("ttfbMs", 0L).coerceAtLeast(0L),
+            error = if (success) null else error ?: "download failed",
+        )
+    }
+
     /** internal for tests. */
     internal fun parse(raw: String, expected: Int): List<Result> {
         val json = runCatching { JSONObject(raw) }.getOrNull() ?: throw ProbeUnavailable("unreadable probe response")

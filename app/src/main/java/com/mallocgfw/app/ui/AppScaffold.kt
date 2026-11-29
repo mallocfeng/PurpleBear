@@ -28,7 +28,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddCircle
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Description
@@ -217,7 +217,7 @@ internal fun screenMatchesTab(screen: AppScreen, tab: MainTab): Boolean {
     return when (tab) {
         MainTab.Home -> screen == AppScreen.Home || screen == AppScreen.QrScanner
         MainTab.Servers -> screen == AppScreen.Servers || screen == AppScreen.NodeDetail ||
-            screen == AppScreen.LocalNodeBuilder || screen == AppScreen.PreProxyNodePicker
+            screen == AppScreen.LocalNodeBuilder || screen == AppScreen.PreProxyNodePicker || screen == AppScreen.AutoSelect
         MainTab.Rules -> screen == AppScreen.Rules || screen == AppScreen.RuleSourceDetail || screen == AppScreen.AddRuleSource ||
             screen == AppScreen.CustomRules || screen == AppScreen.DefaultRules ||
             screen == AppScreen.PerApp || screen == AppScreen.PerAppNodePicker ||
@@ -392,6 +392,7 @@ internal fun ServerCard(
     onToggleFavorite: () -> Unit,
     onTestLatency: () -> Unit,
     onDelete: (() -> Unit)? = null,
+    downloadTesting: Boolean = false,
 ) {
     val highlightedPreProxy = server.hasPreProxyConfigured()
     val fallbackConfigured = server.hasFallbackConfigured()
@@ -456,22 +457,46 @@ internal fun ServerCard(
                 .clickable(onClick = onTestLatency)
                 .padding(horizontal = 6.dp, vertical = 6.dp),
         ) {
-            LatencyText(latencyMs = server.latencyMs, testing = latencyTesting)
+            Column(horizontalAlignment = Alignment.End) {
+                LatencyText(latencyMs = server.latencyMs, testing = latencyTesting)
+                // The last download test, under the latency.
+                when {
+                    downloadTesting -> DownloadSpeedText(null, testing = true)
+                    server.downloadBps != 0L -> DownloadSpeedText(server.downloadBps)
+                }
+            }
         }
         CompactIconAction(
             icon = if (server.favorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
             tint = if (server.favorite) Warning else TextSecondary.copy(alpha = 0.7f),
             onClick = onToggleFavorite,
         )
+        // Opens the node's detail page (no menu behind it), so it reads as a way in.
         CompactIconAction(
-            icon = Icons.Rounded.MoreVert,
-            tint = TextSecondary,
+            icon = Icons.Rounded.ChevronRight,
+            tint = TextSecondary.copy(alpha = 0.7f),
             onClick = onOpenDetail,
         )
         if (onDelete != null) {
             CompactIconAction(icon = Icons.Rounded.Delete, tint = Error, onClick = onDelete)
         }
     }
+}
+
+/** A download test result: the speed, "failed", or "testing…". */
+@Composable
+internal fun DownloadSpeedText(bytesPerSecond: Long?, testing: Boolean = false) {
+    Text(
+        text = when {
+            testing -> uiText("测速中…", "Testing…", "Проверка…")
+            bytesPerSecond == null || bytesPerSecond == com.mallocgfw.app.model.DOWNLOAD_FAILED -> uiText("测速失败", "Test failed", "Сбой проверки")
+            else -> formatRate(bytesPerSecond)
+        },
+        color = if (testing) Primary else if (bytesPerSecond == com.mallocgfw.app.model.DOWNLOAD_FAILED) Error else TextSecondary,
+        fontSize = TypeScale.Tiny,
+        lineHeight = TypeScale.TinyLine,
+        maxLines = 1,
+    )
 }
 
 internal fun ServerNode.hasPreProxyConfigured(): Boolean = preProxyNodeId.isNotBlank()

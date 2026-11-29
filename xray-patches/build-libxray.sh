@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Rebuilds app/libs/libXray.aar from upstream libXray / Xray-core v26.11.9
 # plus the patches in this folder (per-app routing needs 0001; the
-# connection view needs 0003 and libxray-0001).
+# connection view needs 0003 and libxray-0001; the per-node download test
+# needs libxray-0002).
 #
 # Needs: git, python3, Go (fetches go1.27.4 via GOTOOLCHAIN), the Android
 # SDK with NDK 29 (ANDROID_HOME / ANDROID_NDK_HOME).

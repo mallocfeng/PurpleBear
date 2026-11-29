@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.CircularProgressIndicator
@@ -689,9 +690,18 @@ internal fun ServersScreen(
     refreshingGroupIds: Set<String>,
     onRefreshSubscriptionGroup: (String) -> Unit,
     onCreateLocalNode: () -> Unit,
+    autoSelect: com.mallocgfw.app.model.AutoSelectSettings,
+    onOpenAutoSelect: () -> Unit,
+    downloadTestingIds: Set<String>,
+    downloadGroupId: String?,
+    downloadProgress: String?,
+    speedTestSizeMb: Int,
+    onTestGroupDownload: (groupId: String, nodeIds: List<String>) -> Unit,
+    onStopGroupDownload: () -> Unit,
 ) {
     var pendingDeleteServer by remember { mutableStateOf<ServerNode?>(null) }
     var pendingDeleteGroup by remember { mutableStateOf<ServerGroup?>(null) }
+    var pendingDownloadSection by remember { mutableStateOf<ServerSection?>(null) }
 
     LazyColumn(
         modifier = Modifier
@@ -701,6 +711,9 @@ internal fun ServersScreen(
         contentPadding = mainScreenPadding(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        item {
+            AutoSelectCard(settings = autoSelect, onOpen = onOpenAutoSelect)
+        }
         item {
             SearchField(search = search, placeholder = "搜索节点", onValueChange = onSearchChange)
         }
@@ -726,6 +739,10 @@ internal fun ServersScreen(
                 refreshing = refreshingGroupIds.contains(section.group.id),
                 onRefreshGroup = { onRefreshSubscriptionGroup(section.group.id) },
                 onCreateLocalNode = onCreateLocalNode,
+                downloadTestingIds = downloadTestingIds,
+                downloadProgress = downloadProgress.takeIf { downloadGroupId == section.group.id },
+                onTestGroupDownload = { pendingDownloadSection = section },
+                onStopGroupDownload = onStopGroupDownload,
             )
         }
     }
@@ -743,6 +760,18 @@ internal fun ServersScreen(
                 pendingDeleteServer = null
             },
             onDismiss = { pendingDeleteServer = null },
+        )
+    }
+
+    pendingDownloadSection?.let { section ->
+        GroupDownloadDialog(
+            section = section,
+            sizeMb = speedTestSizeMb,
+            onDismiss = { pendingDownloadSection = null },
+            onStart = { ids ->
+                pendingDownloadSection = null
+                onTestGroupDownload(section.group.id, ids)
+            },
         )
     }
 
@@ -785,6 +814,8 @@ internal fun NodeDetailScreen(
     onEditLocalNode: () -> Unit,
     onDeleteNode: (String) -> Unit,
     onDeleteGroup: (String) -> Unit,
+    onTestDownload: () -> Unit = {},
+    downloadTesting: Boolean = false,
 ) {
     var showDeleteNodeDialog by remember { mutableStateOf(false) }
     var showDeleteGroupDialog by remember { mutableStateOf(false) }
@@ -888,6 +919,22 @@ internal fun NodeDetailScreen(
                         background = Secondary.copy(alpha = 0.14f),
                     )
                 }
+                if (server != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            uiText("下载速度", "Download", "Загрузка"),
+                            color = TextSecondary,
+                            fontSize = TypeScale.Meta,
+                            lineHeight = TypeScale.MetaLine,
+                        )
+                        if (downloadTesting || server.downloadBps != 0L) {
+                            DownloadSpeedText(server.downloadBps.takeIf { it != 0L }, testing = downloadTesting)
+                        } else {
+                            Text(uiText("未测试", "Not tested", "Не проверялось"), color = TextSecondary, fontSize = TypeScale.Tiny, lineHeight = TypeScale.TinyLine)
+                        }
+                    }
+                }
                 Spacer(modifier = Modifier.height(16.dp))
                 TwoColumnInfoGrid(
                     items = listOf(
@@ -976,6 +1023,13 @@ internal fun NodeDetailScreen(
             )
         }
         if (server != null) {
+            item {
+                CompactOutlinedActionButton(
+                    text = if (downloadTesting) uiText("下载测速中…", "Testing download…", "Проверка загрузки…") else uiText("测下载速度", "Test download speed", "Проверить загрузку"),
+                    onClick = { if (!downloadTesting) onTestDownload() },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             item {
                 CompactOutlinedActionButton(
                     text = uiText("分享节点", "Share node", "Поделиться узлом"),
@@ -1139,6 +1193,72 @@ internal fun PreProxyNodePickerScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/** Which nodes of a group to download-test: all, the lowest-latency ten, or the favourites. */
+@Composable
+private fun GroupDownloadDialog(
+    section: ServerSection,
+    sizeMb: Int,
+    onDismiss: () -> Unit,
+    onStart: (List<String>) -> Unit,
+) {
+    val all = section.servers
+    val byLatency = all.filter { it.latencyMs > 0 && it.stable }.sortedBy { it.latencyMs }.take(10)
+    val favorites = all.filter { it.favorite }
+    var choice by remember { mutableStateOf(if (all.size > 10 && byLatency.isNotEmpty()) "top" else "all") }
+    val chosen = when (choice) {
+        "top" -> byLatency
+        "favorites" -> favorites
+        else -> all
+    }
+    ChoiceDialogFrame(
+        icon = Icons.Rounded.Speed,
+        title = uiText("测下载速度", "Test download speed", "Проверить загрузку"),
+        subtitle = uiText(
+            "依次经每个节点下载测试文件，每个最多 $sizeMb MB、约 10 秒。",
+            "Downloads a test file through each node in turn: at most $sizeMb MB and about 10 s each.",
+            "По очереди качает тестовый файл через каждый узел: до $sizeMb МБ и ~10 с на узел.",
+        ),
+        note = uiText(
+            "最多用掉约 ${chosen.size * sizeMb} MB 流量，用时约 ${(chosen.size * 12 + 59) / 60} 分钟。兼容内核运行的节点会跳过。",
+            "Uses up to about ${chosen.size * sizeMb} MB and takes about ${(chosen.size * 12 + 59) / 60} min. Nodes run by the compatibility core are skipped.",
+            "До ~${chosen.size * sizeMb} МБ трафика и ~${(chosen.size * 12 + 59) / 60} мин. Узлы ядра совместимости пропускаются.",
+        ),
+        canSave = chosen.isNotEmpty(),
+        saveText = uiText("开始测速", "Start", "Начать"),
+        onDismiss = onDismiss,
+        onSave = { onStart(chosen.map { it.id }) },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            ChoiceOptionCard(
+                icon = Icons.Rounded.Speed,
+                title = uiText("全部 ${all.size} 个", "All ${all.size}", "Все ${all.size}"),
+                subtitle = uiText("这个分组里显示的全部节点", "Every node shown in this group", "Все показанные узлы группы"),
+                selected = choice == "all",
+                onClick = { choice = "all" },
+            )
+            if (byLatency.isNotEmpty() && all.size > byLatency.size) {
+                ChoiceOptionCard(
+                    icon = Icons.Rounded.Speed,
+                    title = uiText("延迟最低的 ${byLatency.size} 个", "Lowest-latency ${byLatency.size}", "${byLatency.size} с мин. задержкой"),
+                    subtitle = uiText("按最近的延迟结果挑选，省流量", "By the latest latency results; saves data", "По последним задержкам; экономит трафик"),
+                    selected = choice == "top",
+                    badge = uiText("推荐", "Recommended", "Рекомендуется"),
+                    onClick = { choice = "top" },
+                )
+            }
+            if (favorites.isNotEmpty() && favorites.size < all.size) {
+                ChoiceOptionCard(
+                    icon = Icons.Rounded.Star,
+                    title = uiText("收藏的 ${favorites.size} 个", "${favorites.size} favourites", "Избранные: ${favorites.size}"),
+                    subtitle = uiText("只测收藏的节点", "Only the favourite nodes", "Только избранные узлы"),
+                    selected = choice == "favorites",
+                    onClick = { choice = "favorites" },
+                )
             }
         }
     }

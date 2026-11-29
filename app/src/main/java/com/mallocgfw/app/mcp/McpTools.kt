@@ -226,6 +226,17 @@ object McpTools {
                     .put("log_level", st.logLevel.name.lowercase())
                     .put("language", st.language.name.lowercase())
                     .put("tailscale_enabled", st.tailscaleEnabled)
+                    .put(
+                        "auto_select",
+                        JSONObject()
+                            .put("enabled", st.autoSelect.enabled)
+                            .put("criterion", st.autoSelect.criterion.name.lowercase())
+                            .put("switch_policy", st.autoSelect.policy.name.lowercase())
+                            .put("region_mode", st.autoSelect.regionMode.name.lowercase())
+                            .put("regions", JSONArray(com.mallocgfw.app.model.AutoSelectEngine.regionOrder(st.autoSelect)))
+                            .put("check_minutes", st.autoSelect.checkIntervalMinutes),
+                    )
+                    .put("download_test_mb", st.speedTestSizeMb)
                 ToolResult(json, "Settings returned.")
             }
         }
@@ -1209,6 +1220,7 @@ object McpTools {
                 .put("transport", node.transport)
                 .put("security", node.security)
                 .put("latency_ms", node.latencyMs.takeIf { it > 0 } ?: JSONObject.NULL)
+                .put("download_bytes_per_sec", node.downloadBps.takeIf { it > 0 } ?: JSONObject.NULL)
                 .put("core", if (NodeCompatibility.runsInSidecar(node)) "compatibility" else "xray")
                 .put("pre_proxy_node_id", node.preProxyNodeId.ifBlank { null } ?: JSONObject.NULL)
                 .put("fallback_node_id", node.fallbackNodeId.ifBlank { null } ?: JSONObject.NULL)

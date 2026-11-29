@@ -1,0 +1,242 @@
+diff --git a/download_speed.go b/download_speed.go
+new file mode 100644
+index 0000000..9c7f17d
+--- /dev/null
++++ b/download_speed.go
+@@ -0,0 +1,24 @@
++package libXray
++
++import (
++	"encoding/json"
++
++	"github.com/xtls/libxray/xray"
++)
++
++// DownloadSpeed measures one download through one outbound (PurpleBear).
++// requestJSON is an xray.DownloadSpeedRequest; the answer an xray.DownloadSpeedResult.
++func DownloadSpeed(requestJSON string) string {
++	var request xray.DownloadSpeedRequest
++	var result xray.DownloadSpeedResult
++	if err := json.Unmarshal([]byte(requestJSON), &request); err != nil {
++		result = xray.DownloadSpeedResult{Error: "unreadable download request: " + err.Error()}
++	} else {
++		result = xray.DownloadSpeed(request)
++	}
++	encoded, err := json.Marshal(result)
++	if err != nil {
++		return `{"success":false,"error":"unencodable result"}`
++	}
++	return string(encoded)
++}
+diff --git a/xray/download_speed.go b/xray/download_speed.go
+new file mode 100644
+index 0000000..da25d53
+--- /dev/null
++++ b/xray/download_speed.go
+@@ -0,0 +1,159 @@
++package xray
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"io"
++	"net"
++	"net/http"
++	"net/url"
++	"time"
++
++	xrayNet "github.com/xtls/xray-core/common/net"
++	"github.com/xtls/xray-core/common/session"
++	"github.com/xtls/xray-core/core"
++)
++
++// DownloadSpeedRequest asks for one download through one outbound (and its
++// dialerProxy chain), like a PingBatch item (PurpleBear).
++type DownloadSpeedRequest struct {
++	XrayJSON    string `json:"xrayJson"`
++	OutboundTag string `json:"outboundTag"`
++	URL         string `json:"url"`
++	// Stop after this many bytes, or after DurationMs of reading, whichever comes first.
++	MaxBytes   int64 `json:"maxBytes"`
++	DurationMs int64 `json:"durationMs"`
++	// Seconds to wait for the response headers.
++	Timeout int `json:"timeout"`
++}
++
++type DownloadSpeedResult struct {
++	Success bool  `json:"success"`
++	Bytes   int64 `json:"bytes"`
++	// Time spent reading the body (from the response headers to the last byte).
++	ElapsedMs int64 `json:"elapsedMs"`
++	// From the request to the response headers.
++	TtfbMs int64  `json:"ttfbMs"`
++	Error  string `json:"error,omitempty"`
++}
++
++// A read error after this much counts as a (short) measurement, not a failure.
++const minUsefulDownloadBytes = 128 * 1024
++
++// DownloadSpeed downloads req.URL through the outbound and reports how fast
++// the body arrived. Like PingBatch it needs a process with no managed Xray
++// instance; it holds the same lock, so probes and downloads take turns.
++func DownloadSpeed(req DownloadSpeedRequest) DownloadSpeedResult {
++	if err := validateDownloadSpeedRequest(req); err != nil {
++		return DownloadSpeedResult{Error: err.Error()}
++	}
++	coreServerMu.Lock()
++	defer coreServerMu.Unlock()
++	if coreServer != nil {
++		return DownloadSpeedResult{Error: "downloadSpeed requires an isolated process without a managed Xray instance"}
++	}
++
++	outbounds, err := readPingOutbounds(req.XrayJSON)
++	if err != nil {
++		return DownloadSpeedResult{Error: err.Error()}
++	}
++	namespaced, outboundTag, err := preparePingOutbounds(outbounds, req.OutboundTag, 0)
++	if err != nil {
++		return DownloadSpeedResult{Error: err.Error()}
++	}
++	server, err := startPingBatchServer(namespaced)
++	if err != nil {
++		return DownloadSpeedResult{Error: err.Error()}
++	}
++	defer server.Close()
++	return downloadThrough(server, outboundTag, req)
++}
++
++func validateDownloadSpeedRequest(req DownloadSpeedRequest) error {
++	if req.XrayJSON == "" {
++		return errors.New("download config is empty")
++	}
++	parsed, err := url.ParseRequestURI(req.URL)
++	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
++		return errors.New("download URL must be an absolute HTTP or HTTPS URL")
++	}
++	if req.MaxBytes <= 0 || req.DurationMs <= 0 || req.Timeout <= 0 {
++		return errors.New("download limits must be greater than zero")
++	}
++	return nil
++}
++
++func downloadThrough(server *core.Instance, outboundTag string, req DownloadSpeedRequest) DownloadSpeedResult {
++	headerTimeout := time.Second * time.Duration(req.Timeout)
++	duration := time.Millisecond * time.Duration(req.DurationMs)
++	ctx, cancel := context.WithTimeout(context.Background(), headerTimeout+duration+2*time.Second)
++	defer cancel()
++
++	transport := &http.Transport{
++		DisableKeepAlives:     true,
++		DisableCompression:    true,
++		ResponseHeaderTimeout: headerTimeout,
++		DialContext: func(ctx context.Context, network string, address string) (net.Conn, error) {
++			if network != "tcp" && network != "tcp4" && network != "tcp6" {
++				return nil, fmt.Errorf("unsupported download network %q", network)
++			}
++			destination, err := xrayNet.ParseDestination("tcp:" + address)
++			if err != nil {
++				return nil, err
++			}
++			ctx = session.SetForcedOutboundTagToContext(ctx, outboundTag)
++			return core.Dial(ctx, server, destination)
++		},
++	}
++	defer transport.CloseIdleConnections()
++	client := &http.Client{Transport: transport}
++
++	request, err := http.NewRequestWithContext(ctx, http.MethodGet, req.URL, nil)
++	if err != nil {
++		return DownloadSpeedResult{Error: err.Error()}
++	}
++	request.Header.Set("User-Agent", "Mozilla/5.0 (Linux; Android) PurpleBear speed test")
++	request.Header.Set("Cache-Control", "no-cache")
++
++	started := time.Now()
++	response, err := client.Do(request)
++	if err != nil {
++		return DownloadSpeedResult{Error: err.Error(), TtfbMs: time.Since(started).Milliseconds()}
++	}
++	defer response.Body.Close()
++	headersAt := time.Now()
++	ttfb := headersAt.Sub(started).Milliseconds()
++	if response.StatusCode < 200 || response.StatusCode > 299 {
++		return DownloadSpeedResult{Error: fmt.Sprintf("HTTP %d", response.StatusCode), TtfbMs: ttfb}
++	}
++
++	deadline := headersAt.Add(duration)
++	buffer := make([]byte, 64*1024)
++	var total int64
++	var readErr error
++	for total < req.MaxBytes && time.Now().Before(deadline) {
++		n, err := response.Body.Read(buffer)
++		total += int64(n)
++		if err != nil {
++			if !errors.Is(err, io.EOF) {
++				readErr = err
++			}
++			break
++		}
++	}
++	elapsed := time.Since(headersAt).Milliseconds()
++	if elapsed < 1 {
++		elapsed = 1
++	}
++	result := DownloadSpeedResult{Success: true, Bytes: total, ElapsedMs: elapsed, TtfbMs: ttfb}
++	// The deadline cancels the request context while reading: that is the end
++	// of the measurement, not a failure.
++	if readErr != nil && !errors.Is(readErr, context.DeadlineExceeded) && total < minUsefulDownloadBytes {
++		return DownloadSpeedResult{Error: readErr.Error(), Bytes: total, ElapsedMs: elapsed, TtfbMs: ttfb}
++	}
++	if total == 0 {
++		return DownloadSpeedResult{Error: "no data received", ElapsedMs: elapsed, TtfbMs: ttfb}
++	}
++	return result
++}
+diff --git a/xray/download_speed_test.go b/xray/download_speed_test.go
+new file mode 100644
+index 0000000..0b5b475
+--- /dev/null
++++ b/xray/download_speed_test.go
+@@ -0,0 +1,41 @@
++package xray
++
++import (
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++)
++
++func TestDownloadSpeedThroughFreedom(t *testing.T) {
++	payload := strings.Repeat("x", 3*1024*1024)
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		_, _ = w.Write([]byte(payload))
++	}))
++	defer srv.Close()
++	config := `{"outbounds":[{"tag":"proxy","protocol":"freedom"}]}`
++
++	full := DownloadSpeed(DownloadSpeedRequest{XrayJSON: config, OutboundTag: "proxy", URL: srv.URL, MaxBytes: 10 << 20, DurationMs: 5000, Timeout: 5})
++	if !full.Success || full.Bytes != int64(len(payload)) {
++		t.Fatalf("full download: %+v", full)
++	}
++	capped := DownloadSpeed(DownloadSpeedRequest{XrayJSON: config, OutboundTag: "proxy", URL: srv.URL, MaxBytes: 1 << 20, DurationMs: 5000, Timeout: 5})
++	if !capped.Success || capped.Bytes < 1<<20 || capped.Bytes > (1<<20)+64*1024 {
++		t.Fatalf("capped download: %+v", capped)
++	}
++	missing := DownloadSpeed(DownloadSpeedRequest{XrayJSON: config, OutboundTag: "proxy", URL: srv.URL + "/x", MaxBytes: 1, DurationMs: 1, Timeout: 0})
++	if missing.Success {
++		t.Fatalf("invalid limits accepted: %+v", missing)
++	}
++}
++
++func TestDownloadSpeedReportsHttpErrors(t *testing.T) {
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		w.WriteHeader(http.StatusForbidden)
++	}))
++	defer srv.Close()
++	result := DownloadSpeed(DownloadSpeedRequest{XrayJSON: `{"outbounds":[{"tag":"proxy","protocol":"freedom"}]}`, URL: srv.URL, MaxBytes: 1024, DurationMs: 1000, Timeout: 3})
++	if result.Success || result.Error != "HTTP 403" {
++		t.Fatalf("got %+v", result)
++	}
++}

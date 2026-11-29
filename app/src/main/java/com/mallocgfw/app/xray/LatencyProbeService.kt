@@ -20,6 +20,11 @@ class LatencyProbeService : Service() {
             XrayNativeLoader.ensureLoaded()
             return LibXray.invoke(requestJson)
         }
+
+        override fun downloadSpeed(requestJson: String): String {
+            XrayNativeLoader.ensureLoaded()
+            return LibXray.downloadSpeed(requestJson)
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder = binder

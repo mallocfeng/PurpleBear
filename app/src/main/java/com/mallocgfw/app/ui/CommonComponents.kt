@@ -611,6 +611,7 @@ internal fun FilterRow(
             "asia" to uiText("亚洲"),
             "latency" to uiText("低延迟"),
             "favorites" to uiText("收藏"),
+            "fast" to uiText("下载快", "Fastest", "Быстрые"),
         ).forEach { (value, label) ->
             ChoiceChip(text = label, selected = filter == value, onClick = { onFilterChange(value) })
         }
