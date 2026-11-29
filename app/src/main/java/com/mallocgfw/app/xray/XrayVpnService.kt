@@ -1463,6 +1463,10 @@ class XrayVpnService : VpnService() {
             )
         }.getOrNull() ?: return requested
         AppLogManager.append(applicationContext, "AUTO", "自动选择：连接前改用 ${pick.name}（原为 ${selected?.name ?: requested}）")
+        val from = selected?.name ?: requested
+        AutoSelectRunner.recordSwitch(
+            tr("连接时改用 ${pick.name}（原来选的是 $from）", "Connected with ${pick.name} instead of $from", "Подключено через ${pick.name} вместо $from"),
+        )
         AppController.edit { it.copy(selectedServerId = pick.id) }
         return pick.id
     }

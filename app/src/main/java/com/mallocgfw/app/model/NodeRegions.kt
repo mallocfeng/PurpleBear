@@ -64,6 +64,9 @@ object NodeRegions {
 
     private val byCode: Map<String, Region> = table.associate { it.first.code to it.first }
 
+    /** Every country and region known by name. */
+    val all: List<Region> get() = table.map { it.first }
+
     /** Codes written as a token of their own; the first group also lower case ("hk01", "jp-2"). */
     private val looseCodes = setOf("HK", "TW", "JP", "KR", "SG", "US", "UK", "DE", "RU")
     /** Upper case only. Not codes that are also common words or labels: NO, IT, ID, IN, MY, AT… */

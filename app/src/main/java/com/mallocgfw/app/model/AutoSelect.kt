@@ -179,6 +179,32 @@ object AutoSelectEngine {
     fun keywords(text: String): List<String> =
         text.split(Regex("[\\s,，;；|、]+")).map { it.trim().lowercase(Locale.ROOT) }.filter(String::isNotEmpty)
 
+    /** Why a node is left out of the pool (the first rule it fails). */
+    enum class Exclusion { Unusable, Group, Favorite, Include, Exclude, Info, HighRate }
+
+    fun exclusion(node: ServerNode, settings: AutoSelectSettings, usable: (ServerNode) -> Boolean): Exclusion? =
+        exclusion(node, settings, usable, keywords(settings.includeKeywords), keywords(settings.excludeKeywords))
+
+    private fun exclusion(
+        node: ServerNode,
+        settings: AutoSelectSettings,
+        usable: (ServerNode) -> Boolean,
+        include: List<String>,
+        exclude: List<String>,
+    ): Exclusion? {
+        val name = node.name.lowercase(Locale.ROOT)
+        return when {
+            settings.groupIds.isNotEmpty() && node.groupId !in settings.groupIds -> Exclusion.Group
+            settings.favoritesOnly && !node.favorite -> Exclusion.Favorite
+            include.isNotEmpty() && include.none { it in name } -> Exclusion.Include
+            exclude.any { it in name } -> Exclusion.Exclude
+            settings.skipInfoNodes && isInfoNode(node) -> Exclusion.Info
+            settings.skipHighRate && (rateOf(node.name) ?: 1.0) > 1.0 -> Exclusion.HighRate
+            node.hiddenUnsupported || !usable(node) -> Exclusion.Unusable
+            else -> null
+        }
+    }
+
     /**
      * Nodes automatic selection may choose from, before looking at countries.
      * [usable] says whether a node can run and be checked at all.
@@ -186,17 +212,14 @@ object AutoSelectEngine {
     fun pool(servers: List<ServerNode>, settings: AutoSelectSettings, usable: (ServerNode) -> Boolean): List<ServerNode> {
         val include = keywords(settings.includeKeywords)
         val exclude = keywords(settings.excludeKeywords)
-        return servers.filter { node ->
-            val name = node.name.lowercase(Locale.ROOT)
-            !node.hiddenUnsupported &&
-                (settings.groupIds.isEmpty() || node.groupId in settings.groupIds) &&
-                (!settings.favoritesOnly || node.favorite) &&
-                (include.isEmpty() || include.any { it in name }) &&
-                exclude.none { it in name } &&
-                (!settings.skipInfoNodes || !isInfoNode(node)) &&
-                (!settings.skipHighRate || (rateOf(node.name) ?: 1.0) <= 1.0) &&
-                usable(node)
-        }
+        return servers.filter { exclusion(it, settings, usable, include, exclude) == null }
+    }
+
+    /** How many nodes each rule leaves out, for the screen. */
+    fun exclusions(servers: List<ServerNode>, settings: AutoSelectSettings, usable: (ServerNode) -> Boolean): Map<Exclusion, Int> {
+        val include = keywords(settings.includeKeywords)
+        val exclude = keywords(settings.excludeKeywords)
+        return servers.mapNotNull { exclusion(it, settings, usable, include, exclude) }.groupingBy { it }.eachCount()
     }
 
     /** The countries to try in order; empty means any. */

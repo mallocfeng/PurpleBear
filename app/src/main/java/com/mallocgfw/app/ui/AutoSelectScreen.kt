@@ -171,11 +171,16 @@ internal fun AutoSelectScreen(
     var dialog by remember { mutableStateOf<String?>(null) }
     val runnable: (ServerNode) -> Boolean = remember { { node: ServerNode -> ManualNodeFactory.isRunnable(node) } }
     val pool = remember(servers, settings) { AutoSelectEngine.pool(servers, settings, runnable) }
-    val regionCounts = remember(servers, settings) {
-        AutoSelectEngine.pool(servers, settings.copy(regionMode = AutoRegionMode.Any), runnable)
-            .groupingBy { AutoSelectEngine.regionOf(it) ?: "" }
-            .eachCount()
+    val visibleNodes = remember(servers) { servers.filterNot { it.hiddenUnsupported } }
+    /** Nodes in range per country ("": not recognised). */
+    val regionCounts = remember(pool) {
+        pool.groupingBy { AutoSelectEngine.regionOf(it) ?: "" }.eachCount()
     }
+    /** Every country any node is in, whatever the range: the ones offered first. */
+    val allRegionCounts = remember(visibleNodes) {
+        visibleNodes.mapNotNull { AutoSelectEngine.regionOf(it) }.groupingBy { it }.eachCount()
+    }
+    val exclusions = remember(visibleNodes, settings) { AutoSelectEngine.exclusions(visibleNodes, settings, runnable) }
     val inRegion = remember(pool, settings) {
         val order = AutoSelectEngine.regionOrder(settings)
         if (order.isEmpty()) pool.size else pool.count { AutoSelectEngine.regionOf(it) in order }
@@ -295,11 +300,7 @@ internal fun AutoSelectScreen(
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                uiText("符合条件的节点：$inRegion 个", "Matching nodes: $inRegion", "Подходящих узлов: $inRegion") +
-                    regionCounts.entries.filter { it.key.isNotBlank() }.sortedByDescending { it.value }.take(6)
-                        .joinToString(prefix = if (regionCounts.isEmpty()) "" else uiText("（全部：", " (all: ", " (всего: "), postfix = if (regionCounts.isEmpty()) "" else uiText("）", ")", ")")) { (code, count) ->
-                            "${NodeRegions.flagOf(code)}$count"
-                        },
+                poolSummary(inRegion, visibleNodes.size, exclusions, regionCounts),
                 color = TextSecondary,
                 fontSize = TypeScale.Meta,
                 lineHeight = TypeScale.MetaLine,
@@ -410,7 +411,7 @@ internal fun AutoSelectScreen(
             dialog = null
             change { it.copy(groupIds = ids) }
         }
-        "region" -> RegionDialog(settings, regionCounts, currentNode, onDismiss = { dialog = null }) { mode, regions, locked ->
+        "region" -> RegionDialog(settings, regionCounts, allRegionCounts, currentNode, onDismiss = { dialog = null }) { mode, regions, locked ->
             dialog = null
             change { it.copy(regionMode = mode, regions = regions, lockedRegion = locked) }
         }
@@ -765,12 +766,14 @@ private fun GroupPickerDialog(
 private fun RegionDialog(
     settings: AutoSelectSettings,
     regionCounts: Map<String, Int>,
+    allRegionCounts: Map<String, Int>,
     currentNode: ServerNode?,
     onDismiss: () -> Unit,
     onPick: (AutoRegionMode, List<String>, String) -> Unit,
 ) {
     var mode by remember { mutableStateOf(settings.regionMode) }
     var regions by remember { mutableStateOf(settings.regions) }
+    var showAllRegions by remember { mutableStateOf(false) }
     val currentRegion = currentNode?.let(AutoSelectEngine::regionOf)
     ChoiceDialogFrame(
         icon = Icons.Rounded.Public,
@@ -819,39 +822,108 @@ private fun RegionDialog(
                     lineHeight = TypeScale.MetaLine,
                     modifier = Modifier.padding(top = 4.dp, start = 4.dp),
                 )
-                val codes = (regions + regionCounts.entries.filter { it.key.isNotBlank() }.sortedByDescending { it.value }.map { it.key }).distinct()
-                if (codes.isEmpty()) {
-                    Text(uiText("没有认出地区的节点。", "No node with a known country.", "Нет узлов с известной страной."), color = TextSecondary, fontSize = TypeScale.Meta)
+                val found = (regions + allRegionCounts.entries.sortedByDescending { it.value }.map { it.key }).distinct()
+                val others = NodeRegions.all.map { it.code }.filter { it !in found }
+                if (found.isEmpty()) {
+                    Text(
+                        uiText("节点名称里认不出地区，可以在下面的全部地区里选。", "No node name shows a country; pick from all countries below.", "По именам узлов страна не определяется; выберите из полного списка."),
+                        color = TextSecondary,
+                        fontSize = TypeScale.Meta,
+                        lineHeight = TypeScale.MetaLine,
+                    )
                 }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    codes.forEach { code ->
-                        val region = NodeRegions.region(code) ?: return@forEach
-                        val order = regions.indexOf(code)
-                        val chosen = order >= 0
-                        Row(
+                RegionChips(found, regions, regionCounts) { code -> regions = if (code in regions) regions - code else regions + code }
+                if (others.isNotEmpty()) {
+                    if (showAllRegions || found.isEmpty()) {
+                        RegionChips(others, regions, regionCounts) { code -> regions = if (code in regions) regions - code else regions + code }
+                    } else {
+                        Text(
+                            uiText("更多地区…", "More countries…", "Другие страны…"),
+                            color = Primary,
+                            fontSize = TypeScale.Meta,
+                            fontWeight = FontWeight.SemiBold,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (chosen) Primary.copy(alpha = 0.16f) else SurfaceLow)
-                                .clickable { regions = if (chosen) regions - code else regions + code }
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (chosen) {
-                                Text("${order + 1}", color = Primary, fontSize = TypeScale.Tiny, fontWeight = FontWeight.Bold)
-                                Spacer(Modifier.width(6.dp))
-                            }
-                            Text(
-                                "${region.flag} ${region.displayName()} ${regionCounts[code] ?: 0}",
-                                color = if (chosen) Primary else TextPrimary,
-                                fontSize = TypeScale.Meta,
-                                lineHeight = TypeScale.MetaLine,
-                            )
-                        }
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { showAllRegions = true }
+                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                        )
                     }
                 }
+                Text(
+                    uiText("数字是当前选择范围里这个地区的节点数。", "Numbers: nodes of that country within the range.", "Числа — узлы этой страны в выбранном диапазоне."),
+                    color = TextSecondary,
+                    fontSize = TypeScale.Tiny,
+                    lineHeight = TypeScale.MetaLine,
+                    modifier = Modifier.padding(start = 4.dp),
+                )
             }
         }
     }
+}
+
+@Composable
+private fun RegionChips(codes: List<String>, chosen: List<String>, inRange: Map<String, Int>, onTap: (String) -> Unit) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        codes.forEach { code ->
+            val region = NodeRegions.region(code) ?: return@forEach
+            val order = chosen.indexOf(code)
+            val selected = order >= 0
+            val count = inRange[code] ?: 0
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (selected) Primary.copy(alpha = 0.16f) else SurfaceLow)
+                    .clickable { onTap(code) }
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (selected) {
+                    Text("${order + 1}", color = Primary, fontSize = TypeScale.Tiny, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text(
+                    "${region.flag} ${region.displayName()}" + if (count > 0) " $count" else "",
+                    color = when {
+                        selected -> Primary
+                        count > 0 -> TextPrimary
+                        else -> TextSecondary
+                    },
+                    fontSize = TypeScale.Meta,
+                    lineHeight = TypeScale.MetaLine,
+                )
+            }
+        }
+    }
+}
+
+/** "Matching nodes: 12 of 140. Left out: favourites only 120… Countries: 🇭🇰 8 🇯🇵 4". */
+@Composable
+private fun poolSummary(inRange: Int, total: Int, exclusions: Map<AutoSelectEngine.Exclusion, Int>, regionCounts: Map<String, Int>): String {
+    val parts = mutableListOf(uiText("符合条件的节点：$inRange 个，共 $total 个", "Matching nodes: $inRange of $total", "Подходящих узлов: $inRange из $total"))
+    val left = AutoSelectEngine.Exclusion.values().mapNotNull { reason ->
+        val count = exclusions[reason] ?: return@mapNotNull null
+        val label = when (reason) {
+            AutoSelectEngine.Exclusion.Group -> uiText("不在所选分组", "other groups", "другие группы")
+            AutoSelectEngine.Exclusion.Favorite -> uiText("未收藏", "not favourites", "не в избранном")
+            AutoSelectEngine.Exclusion.Include -> uiText("名称不含关键词", "name lacks the keywords", "нет ключевых слов")
+            AutoSelectEngine.Exclusion.Exclude -> uiText("名称被排除", "name excluded", "имя исключено")
+            AutoSelectEngine.Exclusion.Info -> uiText("信息条目", "info entries", "служебные записи")
+            AutoSelectEngine.Exclusion.HighRate -> uiText("高倍率", "high rate", "повышенный тариф")
+            AutoSelectEngine.Exclusion.Unusable -> uiText("无法使用", "can't run", "не запускаются")
+        }
+        uiText("$label $count 个", "$label $count", "$label: $count")
+    }
+    if (left.isNotEmpty()) {
+        parts += uiText("未计入：", "Left out: ", "Не учтены: ") + left.joinToString(uiText("、", ", ", ", "))
+    }
+    val known = regionCounts.entries.filter { it.key.isNotBlank() }.sortedByDescending { it.value }
+    if (known.isNotEmpty()) {
+        val unknown = regionCounts[""] ?: 0
+        parts += uiText("地区：", "Countries: ", "Страны: ") +
+            known.take(8).joinToString(" ") { (code, count) -> "${NodeRegions.flagOf(code)}$count" } +
+            if (unknown > 0) uiText(" 未识别 $unknown", " unknown $unknown", " неизвестно $unknown") else ""
+    }
+    return parts.joinToString(uiText("。", ". ", ". ")) + uiText("。", ".", ".")
 }
 
 @Composable

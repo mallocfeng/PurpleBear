@@ -61,6 +61,26 @@ class AutoSelectTest {
     }
 
     @Test
+    fun exclusionsSayWhyNodesAreLeftOut() {
+        val nodes = listOf(
+            node("a", "🇯🇵 Tokyo 01", favorite = true),
+            node("b", "🇭🇰 HK 01"),
+            node("c", "剩余流量：100 GB"),
+            node("d", "🇺🇸 US Game"),
+        )
+        val settings = AutoSelectSettings(favoritesOnly = true, excludeKeywords = "game")
+        assertEquals(
+            mapOf(AutoSelectEngine.Exclusion.Favorite to 3),
+            AutoSelectEngine.exclusions(nodes, settings, all),
+        )
+        assertEquals(
+            mapOf(AutoSelectEngine.Exclusion.Exclude to 1, AutoSelectEngine.Exclusion.Info to 1),
+            AutoSelectEngine.exclusions(nodes, settings.copy(favoritesOnly = false), all),
+        )
+        assertTrue(NodeRegions.all.any { it.code == "HK" })
+    }
+
+    @Test
     fun preferredCountriesAreTriedInOrder() {
         val nodes = listOf(node("jp1", "🇯🇵 A"), node("jp2", "🇯🇵 B"), node("hk", "🇭🇰 C"), node("us", "🇺🇸 D"))
         val settings = AutoSelectSettings(regionMode = AutoRegionMode.Preferred, regions = listOf("JP", "HK"))
