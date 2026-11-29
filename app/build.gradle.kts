@@ -27,8 +27,8 @@ android {
         applicationId = "com.mallocgfw.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 356
-        versionName = "0.9.5.6"
+        versionCode = 357
+        versionName = "0.9.5.7"
 
         ndk {
             abiFilters += "arm64-v8a"
