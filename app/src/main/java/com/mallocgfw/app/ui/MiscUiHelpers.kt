@@ -448,10 +448,10 @@ internal fun formatRelativeSyncTime(
     val ts = updatedAtMs ?: return fallback
     val deltaSeconds = ((nowMs - ts).coerceAtLeast(0L)) / 1_000L
     return when {
-        deltaSeconds < 60L -> "${deltaSeconds}s"
-        deltaSeconds < 3_600L -> "${deltaSeconds / 60L}m"
-        deltaSeconds < 86_400L -> "${deltaSeconds / 3_600L}h"
-        else -> "${deltaSeconds / 86_400L}d"
+        deltaSeconds < 60L -> tr("刚刚", "Just now", "Только что")
+        deltaSeconds < 3_600L -> (deltaSeconds / 60L).let { tr("$it 分钟前", "${it}m ago", "$it мин назад") }
+        deltaSeconds < 86_400L -> (deltaSeconds / 3_600L).let { tr("$it 小时前", "${it}h ago", "$it ч назад") }
+        else -> (deltaSeconds / 86_400L).let { tr("$it 天前", "${it}d ago", "$it дн. назад") }
     }
 }
 

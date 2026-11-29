@@ -19,9 +19,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -33,16 +35,19 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
+import com.google.zxing.common.BitMatrix
 import com.google.zxing.qrcode.QRCodeWriter
 import com.mallocgfw.app.model.NodeShare
 import com.mallocgfw.app.model.ServerNode
 import com.mallocgfw.app.model.tr
 import com.mallocgfw.app.ui.theme.Error
 import com.mallocgfw.app.ui.theme.SurfaceLow
+import com.mallocgfw.app.ui.theme.TextPrimary
 import com.mallocgfw.app.ui.theme.TextSecondary
 
 /** A QR code holds about this much text and still scans well from a phone screen. */
@@ -77,29 +82,9 @@ internal fun NodeShareDialog(server: ServerNode, onDismiss: () -> Unit) {
             )
             return@ChoiceDialogFrame
         }
-        val qrMatrix = remember(shared.text) {
-            if (shared.text.length > MAX_QR_CHARS) null else runCatching {
-                QRCodeWriter().encode(shared.text, BarcodeFormat.QR_CODE, 0, 0, mapOf(EncodeHintType.MARGIN to 2, EncodeHintType.CHARACTER_SET to "UTF-8"))
-            }.getOrNull()
-        }
+        val qrMatrix = remember(shared.text) { qrMatrixOf(shared.text) }
         if (qrMatrix != null) {
-            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Canvas(
-                    modifier = Modifier
-                        .size(220.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color.White),
-                ) {
-                    val cell = size.minDimension / qrMatrix.width
-                    for (y in 0 until qrMatrix.height) {
-                        for (x in 0 until qrMatrix.width) {
-                            if (qrMatrix.get(x, y)) {
-                                drawRect(Color.Black, topLeft = Offset(x * cell, y * cell), size = Size(cell + 0.5f, cell + 0.5f))
-                            }
-                        }
-                    }
-                }
-            }
+            QrImage(qrMatrix)
             Spacer(modifier = Modifier.height(12.dp))
         }
         Text(
@@ -153,6 +138,98 @@ internal fun NodeShareDialog(server: ServerNode, onDismiss: () -> Unit) {
                 },
                 modifier = Modifier.weight(1f),
             )
+        }
+    }
+}
+
+/** A subscription's link, to read, copy, scan into another device or send. */
+@Composable
+internal fun SubscriptionLinkDialog(name: String, url: String, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val qrMatrix = remember(url) { qrMatrixOf(url) }
+    ChoiceDialogFrame(
+        icon = Icons.Rounded.Link,
+        title = uiText("订阅链接", "Subscription link", "Ссылка подписки"),
+        subtitle = name,
+        note = uiText(
+            "订阅链接相当于你的账号，别人拿到就能用你的流量，只发给你信任的人或你自己的设备。",
+            "The link works like your account: anyone who has it can use your traffic. Only send it to people you trust or your own devices.",
+            "Ссылка — это ваш аккаунт: у кого она есть, тот расходует ваш трафик. Отправляйте только тем, кому доверяете, или на свои устройства.",
+        ),
+        canSave = true,
+        onDismiss = onDismiss,
+        onSave = onDismiss,
+        saveText = uiText("完成", "Done", "Готово"),
+        dismissText = null,
+    ) {
+        if (qrMatrix != null) {
+            QrImage(qrMatrix)
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = uiText("用其他设备上的客户端扫码即可导入。", "Scan it with a client on another device to import.", "Отсканируйте клиентом на другом устройстве, чтобы импортировать."),
+                color = TextSecondary,
+                fontSize = TypeScale.Meta,
+                lineHeight = TypeScale.MetaLine,
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+        SelectionContainer {
+            Text(
+                text = url,
+                color = TextPrimary,
+                fontSize = TypeScale.Meta,
+                lineHeight = TypeScale.MetaLine,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(SurfaceLow)
+                    .padding(12.dp),
+            )
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            CompactOutlinedActionButton(
+                text = uiText("复制", "Copy", "Копировать"),
+                onClick = { copySensitiveText(context, url) },
+                modifier = Modifier.weight(1f),
+            )
+            CompactOutlinedActionButton(
+                text = uiText("发送到…", "Send to…", "Отправить…"),
+                onClick = {
+                    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url)
+                    runCatching { context.startActivity(Intent.createChooser(send, name)) }
+                },
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+/** Null when [text] is too long to scan well or can't be encoded. */
+private fun qrMatrixOf(text: String): BitMatrix? =
+    if (text.length > MAX_QR_CHARS) null else runCatching {
+        QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0, mapOf(EncodeHintType.MARGIN to 2, EncodeHintType.CHARACTER_SET to "UTF-8"))
+    }.getOrNull()
+
+@Composable
+private fun QrImage(matrix: BitMatrix) {
+    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Canvas(
+            modifier = Modifier
+                .size(220.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color.White),
+        ) {
+            val cell = size.minDimension / matrix.width
+            for (y in 0 until matrix.height) {
+                for (x in 0 until matrix.width) {
+                    if (matrix.get(x, y)) {
+                        drawRect(Color.Black, topLeft = Offset(x * cell, y * cell), size = Size(cell + 0.5f, cell + 0.5f))
+                    }
+                }
+            }
         }
     }
 }

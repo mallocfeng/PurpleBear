@@ -105,6 +105,8 @@ internal fun AppScaffold(
     onOpenImport: () -> Unit = { onSelectTab(MainTab.Import) },
     onBack: () -> Unit = {},
     updateBadge: Boolean = false,
+    /** The page this one was opened from, for pages reachable from more than one tab. */
+    openedFrom: AppScreen? = null,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     // Everything under the tab bar is recorded so the glass can refract it.
@@ -130,7 +132,9 @@ internal fun AppScaffold(
                 }
             }
             FloatingTabBar(
-                screen = screen,
+                // Subscription management opens from Me as well as after an
+                // import (Nodes): highlight the tab it was opened from.
+                screen = if (screen == AppScreen.Subscriptions && openedFrom != null) openedFrom else screen,
                 currentTab = currentTab,
                 onSelectTab = onSelectTab,
                 backdrop = backdrop,

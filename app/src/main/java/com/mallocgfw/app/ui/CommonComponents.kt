@@ -243,7 +243,8 @@ internal fun ListRow(
                 fontSize = TypeScale.ListTitle,
                 lineHeight = TypeScale.ListTitleLine,
                 fontWeight = FontWeight.Medium,
-                maxLines = 1,
+                // Two lines: longer translations (Russian) wrap instead of being cut off.
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             if (!subtitle.isNullOrBlank()) {

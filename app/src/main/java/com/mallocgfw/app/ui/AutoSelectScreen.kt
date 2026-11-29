@@ -292,7 +292,7 @@ internal fun AutoSelectScreen(
                 GroupDivider(startIndent = 58.dp)
                 ToggleListRow(
                     title = uiText("跳过高倍率节点", "Skip high-rate nodes", "Пропускать с повышенным тарифом"),
-                    subtitle = uiText("名称里写着 ×2、2倍、倍率 1.5 等，按倍率扣流量的节点。", "Names that say ×2, 2x, rate 1.5…: nodes that count traffic at a higher rate.", "Имена с ×2, 2x, 1.5…: трафик считается по повышенному тарифу."),
+                    subtitle = uiText("名称里写着 ×2、2倍、倍率 1.5 等，按倍率扣流量的节点。", "Names with ×2, 2x, rate 1.5…: traffic counts extra.", "Имена с ×2, 2x, 1.5…: трафик считается по повышенному тарифу."),
                     icon = Icons.Rounded.DataUsage,
                     checked = settings.skipHighRate,
                     onToggle = { change { it.copy(skipHighRate = !it.skipHighRate) } },
@@ -385,7 +385,7 @@ internal fun AutoSelectScreen(
                     GroupDivider(startIndent = 58.dp)
                     ListRow(
                         title = uiText("测速文件和服务器", "Test size and server", "Размер и сервер"),
-                        value = "${appSettings.speedTestSizeMb} MB",
+                        value = uiText("${appSettings.speedTestSizeMb} MB", "${appSettings.speedTestSizeMb} MB", "${appSettings.speedTestSizeMb} МБ"),
                         icon = Icons.Rounded.Dns,
                         onClick = onOpenSpeedTestOptions,
                     )
@@ -921,7 +921,7 @@ private fun poolSummary(inRange: Int, total: Int, exclusions: Map<AutoSelectEngi
         val unknown = regionCounts[""] ?: 0
         parts += uiText("地区：", "Countries: ", "Страны: ") +
             known.take(8).joinToString(" ") { (code, count) -> "${NodeRegions.flagOf(code)}$count" } +
-            if (unknown > 0) uiText(" 未识别 $unknown", " unknown $unknown", " неизвестно $unknown") else ""
+            if (unknown > 0) uiText(" 未识别\u00A0$unknown", " unknown\u00A0$unknown", " неизвестно\u00A0$unknown") else ""
     }
     return parts.joinToString(uiText("。", ". ", ". ")) + uiText("。", ".", ".")
 }
@@ -987,7 +987,7 @@ internal fun SpeedTestOptionsDialog(
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 com.mallocgfw.app.model.SpeedTestSizeOptionsMb.forEach { mb ->
-                    ChoiceChip(text = "$mb MB", selected = pendingSize == mb, onClick = { pendingSize = mb })
+                    ChoiceChip(text = uiText("$mb MB", "$mb MB", "$mb МБ"), selected = pendingSize == mb, onClick = { pendingSize = mb })
                 }
             }
             ChoiceOptionCard(

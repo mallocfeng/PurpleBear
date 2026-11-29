@@ -26,7 +26,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -319,6 +322,15 @@ internal fun SubscriptionsScreen(
             delay(1_000)
         }
     }
+    var linkShown by remember { mutableStateOf<SubscriptionItem?>(null) }
+    linkShown?.let { shown ->
+        val url = shown.sourceUrl
+        if (url.isNullOrBlank()) {
+            linkShown = null
+        } else {
+            SubscriptionLinkDialog(name = shown.name, url = url, onDismiss = { linkShown = null })
+        }
+    }
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -393,6 +405,9 @@ internal fun SubscriptionsScreen(
                 ) {
                     subscription.webPageUrl?.let { site ->
                         TextAction(text = "官网", onClick = { onOpenWebPage(site) })
+                    }
+                    if (!subscription.sourceUrl.isNullOrBlank()) {
+                        TextAction(text = "订阅链接", onClick = { linkShown = subscription })
                     }
                     // Links that work only once: stop fetching them, keep the nodes.
                     if (!subscription.sourceUrl.isNullOrBlank()) {

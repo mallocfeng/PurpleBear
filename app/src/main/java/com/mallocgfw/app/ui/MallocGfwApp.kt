@@ -2607,6 +2607,7 @@ fun MallocGfwApp(
                     onOpenScan = ::scanSubscriptionQr,
                     onBack = ::onBack,
                     updateBadge = updateBadge,
+                    openedFrom = screenHistory.lastOrNull(),
                 ) { padding ->
                     when (screen) {
                     AppScreen.Permission -> PermissionScreen(
