@@ -2,6 +2,12 @@
 
 PurpleBear 各版本的完整更新记录。安装包见 [GitHub Releases](https://github.com/mallocfeng/PurpleBear/releases)。
 
+## 0.9.5.9
+
+### 改进
+
+1. 有新版本时，每次打开 PurpleBear 都会用红点提醒；点进更新页看过后，红点会先隐藏，下次打开时如果还没升级会再提醒，不会再错过新版本。
+
 ## 0.9.5.8
 
 ### 改进
